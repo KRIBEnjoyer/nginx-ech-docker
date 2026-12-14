@@ -1,0 +1,108 @@
+name: Build and publish NGINX
+
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "17 6 * * *"
+    - cron: "43 6 * * 0"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if upstream versions have not changed
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: nginx-image-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      FORCE_REBUILD: ${{ (github.event_name == 'push' && github.actor != 'github-actions[bot]') || (github.event_name == 'schedule' && github.event.schedule == '43 6 * * 0') || (github.event_name == 'workflow_dispatch' && inputs.force) }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+
+      - name: Set image name
+        id: image
+        shell: bash
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Detect latest official releases
+        id: versions
+        run: python3 scripts/check-versions.py
+
+      - name: Report no upstream changes
+        if: steps.versions.outputs.changed != 'true'
+        run: echo "NGINX and OpenSSL versions are unchanged; no image build is needed."
+
+      - name: Create ARM64 Buildx builder
+        if: steps.versions.outputs.changed == 'true'
+        run: |
+          docker buildx create --name ci-builder --driver docker-container --use
+          docker buildx inspect --bootstrap
+
+      - name: Log in to GitHub Container Registry
+        if: steps.versions.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io \
+            --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and publish ARM64 image
+        if: steps.versions.outputs.changed == 'true'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          NGINX_VERSION: ${{ steps.versions.outputs.nginx }}
+          OPENSSL_VERSION: ${{ steps.versions.outputs.openssl }}
+        run: |
+          docker buildx build \
+            --platform linux/arm64 \
+            --build-arg NGINX_VERSION="$NGINX_VERSION" \
+            --build-arg OPENSSL_VERSION="$OPENSSL_VERSION" \
+            --tag "$IMAGE:latest" \
+            --tag "$IMAGE:nginx-${NGINX_VERSION}-openssl-${OPENSSL_VERSION}" \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
+            --push \
+            .
+
+      - name: Record successfully published versions
+        if: steps.versions.outputs.changed == 'true'
+        env:
+          NGINX_VERSION: ${{ steps.versions.outputs.nginx }}
+          OPENSSL_VERSION: ${{ steps.versions.outputs.openssl }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          from pathlib import Path
+
+          record = {
+              "nginx": os.environ["NGINX_VERSION"],
+              "openssl": os.environ["OPENSSL_VERSION"],
+              "built_at": datetime.datetime.now(datetime.timezone.utc).isoformat()
+          }
+          Path("versions.json").write_text(json.dumps(record, indent=2) + "\n")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add versions.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: record successful NGINX and OpenSSL build"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
