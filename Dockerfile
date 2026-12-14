@@ -12,9 +12,12 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
 		build-essential \
 		ca-certificates \
+		ca-certificates \
+		curl \
 		git \
 		libpcre2-dev \
 		perl \
+		tar \
 		zlib1g-dev \
 	&& rm -rf /var/lib/apt/lists/*
 
@@ -22,11 +25,13 @@ RUN set -eux; \
 	test -n "${NGINX_VERSION}"; \
 	test -n "${OPENSSL_VERSION}"; \
 	mkdir -p /src; \
-	git clone --depth 1 --branch "release-${NGINX_VERSION}" \
-		https://github.com/nginx/nginx.git /src/nginx; \
+	curl -fsSLo /tmp/nginx.tar.gz "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz"; \
+	tar -xzf /tmp/nginx.tar.gz -C /src; \
+	mv "/src/nginx-${NGINX_VERSION}" /src/nginx; \
 	git clone --depth 1 --branch "openssl-${OPENSSL_VERSION}" \
 		https://github.com/openssl/openssl.git /src/openssl; \
-	cp -a /src/openssl /src/openssl-cli
+	cp -a /src/openssl /src/openssl-cli; \
+	rm -f /tmp/nginx.tar.gz
 
 RUN set -eux; \
 	cd /src/nginx; \
