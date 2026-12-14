@@ -90,6 +90,10 @@ RUN set -eux; \
 	test -x /src/openssl-cli/apps/openssl; \
 	/src/openssl-cli/apps/openssl version; \
 	/src/openssl-cli/apps/openssl ech -public_name ech-test.invalid -out /tmp/ech-test.pem; \
+	groupadd --system nginx; \
+	useradd --system --no-create-home --home-dir /nonexistent \
+		--shell /usr/sbin/nologin --gid nginx nginx; \
+	mkdir -p /var/log/nginx /var/cache/nginx /run /etc/nginx; \
 	printf 'error_log stderr;\nevents { worker_connections 16; }\nhttp { ssl_ech_file /tmp/ech-test.pem; }\n' \
 		> /tmp/ech-test.conf; \
 	/src/nginx/objs/nginx -t -c /tmp/ech-test.conf
